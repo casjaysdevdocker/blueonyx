@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202602021541-git
+##@Version           :  202612301505-git
 # @@Author           :  CasjaysDev
 # @@Contact          :  CasjaysDev <docker-admin@casjaysdev.pro>
 # @@License          :  MIT
@@ -16,11 +16,32 @@
 # shellcheck disable=SC2120
 # shellcheck disable=SC2155
 # shellcheck disable=SC2199
-# shellcheck disable=SC2317
+# shellcheck disable=SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 # Set bash options
 set -o pipefail
-[ "$DEBUGGER" = "on" ] && echo "Enabling debugging" && set -x$DEBUGGER_OPTIONS
+__is_true() {
+  local value="${1:-}"
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  case "${value,,}" in
+  1|y|t|yes|true|on|ok|okay|enable|enabled|yep|yup|yeah|ja|aye|si|oui|da|hai|affirmative|accept|allow|grant|agree|approve|confirm|permit|include|active|sure|totally|always) return 0 ;;
+  *) return 1 ;;
+  esac
+}
+__is_false() {
+  local value="${1:-}"
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  case "${value,,}" in
+  0|n|f|no|false|off|disable|disabled|nope|nah|nay|nee|nix|nein|non|niet|iie|lie|negative|reject|block|revoke|deny|disagree|decline|cancel|forbid|exclude|inactive|noway|never|none) return 0 ;;
+  *) return 1 ;;
+  esac
+}
+if __is_true "$DEBUGGER"; then
+  echo "Enabling debugging"
+  set -x"$DEBUGGER_OPTIONS"
+fi
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 # Set env variables
 exitCode=0
@@ -44,8 +65,17 @@ fi
 
 # Install BlueOnyx YUM repository
 echo "Installing BlueOnyx repository..."
-if ! dnf install -y http://devel.blueonyx.it/pub/${BLUEONYX_VERSION}.rpm; then
+if ! dnf install -y "http://devel.blueonyx.it/pub/${BLUEONYX_VERSION}.rpm"; then
   echo "ERROR: Failed to install BlueOnyx repository" >&2
+  exitCode=1
+  exit $exitCode
+fi
+
+# BlueOnyx ships a patched Postfix build that conflicts with AlmaLinux's
+# newer package. Remove the base package so the group can install its build.
+echo "Preparing BlueOnyx package replacements..."
+if rpm -q postfix >/dev/null 2>&1 && ! dnf remove -y postfix; then
+  echo "ERROR: Failed to remove the conflicting AlmaLinux Postfix package" >&2
   exitCode=1
   exit $exitCode
 fi
@@ -68,6 +98,7 @@ echo "Configuring BlueOnyx for container environment..."
 # Create network configuration script wrapper (non-interactive)
 cat > /usr/local/bin/blueonyx-network-setup << 'NETSCRIPT'
 #!/usr/bin/env bash
+. /usr/local/etc/blueonyx/container-environment.sh
 # Non-interactive network setup for BlueOnyx in containers
 
 HOSTNAME="${BLUEONYX_HOSTNAME:-blueonyx}"
@@ -99,7 +130,8 @@ chmod +x /usr/local/bin/blueonyx-network-setup
 cat > /etc/systemd/system/blueonyx-network-setup.service << 'SYSTEMDNET'
 [Unit]
 Description=BlueOnyx Network Setup for Container
-After=network.target cced.service
+After=network.target cced.init.service
+PassEnvironment=BLUEONYX_HOSTNAME BLUEONYX_DOMAIN
 Before=httpd.service admserv.service
 
 [Service]
@@ -117,7 +149,7 @@ SYSTEMDNET
 echo "Initializing BlueOnyx services..."
 if [ -x /usr/sausalito/scripts/initServices.sh ]; then
   /usr/sausalito/scripts/initServices.sh || {
-    echo "WARNING: initServices.sh returned non-zero, continuing anyway..."
+    echo "WARNING: initServices.sh returned non-zero, continuing anyway..." >&2
   }
 else
   echo "ERROR: initServices.sh not found" >&2
@@ -125,65 +157,28 @@ else
   exit $exitCode
 fi
 
-# Fix Apache configuration - load mod_authnz_external
+# Ensure Apache loads the module required by BlueOnyx authentication config.
 echo "Configuring Apache modules..."
-if [ -f /etc/httpd/conf.modules.d/10-auth_external.conf ]; then
-  echo "LoadModule authnz_external_module modules/mod_authnz_external.so" >> /etc/httpd/conf.modules.d/10-auth_external.conf
+if [ ! -f /usr/lib64/httpd/modules/mod_authnz_external.so ]; then
+  echo "ERROR: mod_authnz_external is not installed" >&2
+  exit 1
+fi
+mkdir -p /etc/httpd/conf.modules.d
+cat > /etc/httpd/conf.modules.d/10-auth_external.conf << 'MODULEEOF'
+LoadModule authnz_external_module modules/mod_authnz_external.so
+MODULEEOF
+
+# Use packaged Dovecot DH parameters when available; create per-container
+# certificates at runtime so private keys are not embedded in the image.
+echo "Configuring Dovecot DH parameters..."
+if [ ! -s /etc/dovecot/dh.pem ] && [ -s /usr/share/dovecot/dh.pem ]; then
+  cp /usr/share/dovecot/dh.pem /etc/dovecot/dh.pem
+  chmod 644 /etc/dovecot/dh.pem
 fi
 
-# Generate Dovecot SSL certificates and DH parameters
-echo "Configuring Dovecot SSL..."
-mkdir -p /etc/pki/dovecot/certs /etc/pki/dovecot/private
-
-# Generate DH parameters (required for SSL)
-if [ ! -f /etc/dovecot/dh.pem ]; then
-  echo "Generating Dovecot DH parameters (this may take a few minutes)..."
-  openssl dhparam -out /etc/dovecot/dh.pem 2048 2>/dev/null || \
-    cp /usr/share/dovecot/dh.pem /etc/dovecot/dh.pem 2>/dev/null || \
-    echo "Warning: Could not generate DH parameters"
-fi
-
-# Generate self-signed CA and certificates if they don't exist
-if [ ! -f /etc/pki/dovecot/certs/ca.pem ]; then
-  echo "Generating Dovecot CA and certificates..."
-  # Generate CA
-  openssl req -new -x509 -days 3650 -nodes \
-    -out /etc/pki/dovecot/certs/ca.pem \
-    -keyout /etc/pki/dovecot/private/ca-key.pem \
-    -subj "/C=US/ST=State/L=City/O=BlueOnyx/OU=IT/CN=Dovecot CA" 2>/dev/null || true
-  
-  # Generate server certificate
-  openssl req -new -nodes \
-    -out /etc/pki/dovecot/certs/dovecot.csr \
-    -keyout /etc/pki/dovecot/private/dovecot.key \
-    -subj "/C=US/ST=State/L=City/O=BlueOnyx/OU=IT/CN=localhost" 2>/dev/null || true
-  
-  openssl x509 -req -in /etc/pki/dovecot/certs/dovecot.csr \
-    -CA /etc/pki/dovecot/certs/ca.pem \
-    -CAkey /etc/pki/dovecot/private/ca-key.pem \
-    -CAcreateserial -days 3650 \
-    -out /etc/pki/dovecot/certs/dovecot.pem 2>/dev/null || true
-  
-  # Create symlink for private key (Dovecot config expects dovecot.pem)
-  ln -sf dovecot.key /etc/pki/dovecot/private/dovecot.pem 2>/dev/null || true
-  
-  # Set permissions
-  chmod 600 /etc/pki/dovecot/private/* 2>/dev/null || true
-  chmod 644 /etc/pki/dovecot/certs/* 2>/dev/null || true
-fi
-
-# Enable BlueOnyx services
-echo "Enabling BlueOnyx systemd services..."
-systemctl enable cced.service 2>/dev/null || true
-systemctl enable admserv.service 2>/dev/null || true
-systemctl enable httpd.service 2>/dev/null || true
-systemctl enable mysqld.service 2>/dev/null || true
-systemctl enable named.service 2>/dev/null || true
-systemctl enable dovecot.service 2>/dev/null || true
-systemctl enable postfix.service 2>/dev/null || true
-systemctl enable proftpd.service 2>/dev/null || true
-systemctl enable valkey.service 2>/dev/null || true
-systemctl enable blueonyx-network-setup.service 2>/dev/null || true
+# 07-cleanup.sh restores application and systemd bootstrap unit links after
+# the generated Docker cleanup removes all target wants links.
+echo "BlueOnyx systemd services will be enabled after generated cleanup"
 
 # Create startup info script
 cat > /usr/local/bin/blueonyx-info << 'INFOEOF'
@@ -200,8 +195,8 @@ BlueOnyx Control Panel Ready
 ========================================
 
 Web Interface (HTTPS):
-  https://${IP_ADDR}:444/
-  https://${HOSTNAME}:444/
+  https://${IP_ADDR}:81/
+  https://${HOSTNAME}:81/
 
 Admin Login:
   Username: admin
@@ -209,13 +204,12 @@ Admin Login:
 
 Root SSH Access:
   Username: root
-  Password: blueonyx
 
 Services Status:
-  CCEd:       $(systemctl is-active cced 2>/dev/null || echo "unknown")
+  CCEd:       $(systemctl is-active cced.init 2>/dev/null || echo "unknown")
   AdmServ:    $(systemctl is-active admserv 2>/dev/null || echo "unknown")
   Apache:     $(systemctl is-active httpd 2>/dev/null || echo "unknown")
-  MySQL:      $(systemctl is-active mysqld 2>/dev/null || echo "unknown")
+  MySQL:      $(systemctl is-active mariadb 2>/dev/null || echo "unknown")
 
 ========================================
 
@@ -229,34 +223,49 @@ chmod +x /usr/local/bin/blueonyx-info
 # Create container startup wrapper
 cat > /usr/local/bin/blueonyx-startup << 'STARTEOF'
 #!/usr/bin/env bash
+set -euo pipefail
+. /usr/local/etc/blueonyx/container-environment.sh
 # BlueOnyx container startup tasks
 
-# Wait for key services to be ready (systemctl is-system-running may never return "running" in containers)
-echo "Waiting for core services to start..."
-timeout=120
-count=0
-while [ $count -lt $timeout ]; do
-  # Check if cced.init is active (most important service)
-  if systemctl is-active --quiet cced.init 2>/dev/null; then
-    echo "CCEd is active, proceeding with configuration..."
-    sleep 2  # Give it a moment to fully initialize
-    break
-  fi
+echo "Waiting for CCEd to finish initial construction..."
+cced_timeout=900
+cced_count=0
+while [ "$cced_count" -lt "$cced_timeout" ]; do
+  cced_state="$(systemctl show --property=ActiveState --value cced.construct.service 2>/dev/null || true)"
+  case "$cced_state" in
+    active|failed) break ;;
+    inactive)
+      if ! systemctl is-enabled --quiet cced.construct.service; then
+        break
+      fi
+      ;;
+  esac
   sleep 1
-  count=$((count + 1))
+  cced_count=$((cced_count + 1))
 done
-
-if [ $count -ge $timeout ]; then
-  echo "WARNING: CCEd did not start within timeout, continuing anyway..."
+if [ "$cced_count" -ge "$cced_timeout" ]; then
+  echo "WARNING: CCEd construction did not finish before the timeout" >&2
 fi
 
-# Run network setup
-/usr/local/bin/blueonyx-network-setup
+# Start core services after first-boot constructors have finished changing them.
+if ! systemctl start httpd.service mariadb.service admserv-php-fpm.service admserv.service postfix.service; then
+  echo "ERROR: A required BlueOnyx service failed to start" >&2
+  exit 1
+fi
 
-# Apply environment variable configuration
+/usr/local/bin/blueonyx-network-setup
 /usr/local/bin/blueonyx-env-config
 
-# Display info
+# Start optional services only when environment configuration left them enabled.
+for unit in named-chroot valkey dovecot proftpd; do
+  if systemctl is-enabled --quiet "$unit.service"; then
+    if ! systemctl start "$unit.service"; then
+      echo "ERROR: Enabled service failed to start: $unit.service" >&2
+      exit 1
+    fi
+  fi
+done
+
 /usr/local/bin/blueonyx-info
 STARTEOF
 
@@ -266,8 +275,8 @@ chmod +x /usr/local/bin/blueonyx-startup
 cat > /etc/systemd/system/blueonyx-startup.service << 'SYSTEMDSTART'
 [Unit]
 Description=BlueOnyx Container Startup Tasks
-After=multi-user.target cced.init.service admserv.service mariadb.service
-Wants=cced.init.service admserv.service mariadb.service
+After=network.target blueonyx-storage-setup.service cced.init.service admserv-php-fpm.service admserv.service mariadb.service postfix.service named-chroot.service dovecot.service proftpd.service valkey.service
+Wants=blueonyx-storage-setup.service cced.init.service admserv-php-fpm.service admserv.service mariadb.service postfix.service named-chroot.service dovecot.service proftpd.service valkey.service
 
 [Service]
 Type=oneshot
@@ -275,60 +284,94 @@ RemainAfterExit=yes
 ExecStart=/usr/local/bin/blueonyx-startup
 StandardOutput=journal+console
 StandardError=journal+console
-TimeoutStartSec=300
+TimeoutStartSec=1200
 
 [Install]
 WantedBy=multi-user.target
 SYSTEMDSTART
 
-systemctl enable blueonyx-startup.service 2>/dev/null || true
+
+# Store application data on the persistent /data volume before service startup.
+cat > /usr/local/bin/blueonyx-storage-setup << 'STORAGEEOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+mkdir -p /data
+chmod 0755 /data
+
+link_persistent_dir() {
+  local source_path="$1"
+  local data_path="$2"
+
+  mkdir -p "$(dirname "$data_path")" "$data_path"
+  if [ -L "$source_path" ]; then
+    [ "$(readlink -f "$source_path")" = "$(readlink -f "$data_path")" ] || {
+      echo "ERROR: $source_path points to an unexpected target" >&2
+      return 1
+    }
+    return 0
+  fi
+
+  mkdir -p "$source_path"
+  if [ -z "$(find "$data_path" -mindepth 1 -print -quit)" ]; then
+    cp -a "$source_path/." "$data_path/"
+    chown --reference="$source_path" "$data_path"
+  fi
+  rm -rf -- "$source_path"
+  ln -s "$data_path" "$source_path"
+}
+
+link_persistent_dir /var/lib/mysql /data/db/mariadb
+link_persistent_dir /var/lib/valkey /data/db/valkey
+link_persistent_dir /home /data/home
+link_persistent_dir /var/www /data/www
+link_persistent_dir /var/named /data/dns
+if [ -f /var/named/chroot/etc/named.conf.include ]; then
+  ln -sfn /var/named/chroot/etc/named.conf.include /etc/named.conf.include
+fi
+STORAGEEOF
+chmod 0755 /usr/local/bin/blueonyx-storage-setup
+
+cat > /etc/systemd/system/blueonyx-storage-setup.service << 'STORAGESERVICE'
+[Unit]
+Description=Prepare BlueOnyx persistent application storage
+Before=cced.init.service cced.construct.service mariadb.service valkey.service named-chroot-setup.service named-chroot.service httpd.service admserv.service admserv-php-fpm.service dovecot.service postfix.service proftpd.service blueonyx-network-setup.service blueonyx-startup.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/blueonyx-storage-setup
+RemainAfterExit=yes
+STORAGESERVICE
+
 
 # Create persistent data directories
 mkdir -p /data/db/mariadb
 mkdir -p /data/db/valkey
 mkdir -p /data/home
 mkdir -p /data/www
-mkdir -p /data/mail
 mkdir -p /data/dns
-mkdir -p /config/blueonyx
-mkdir -p /config/mariadb
-mkdir -p /config/apache
-mkdir -p /config/nginx
-mkdir -p /config/postfix
-mkdir -p /config/dovecot
-mkdir -p /config/bind
-mkdir -p /config/proftpd
 mkdir -p /config/ssl/certs
 mkdir -p /config/ssl/private
 mkdir -p /logs
 
 # Create volume mount info
+mkdir -p /usr/local/share/template-files/config
 cat > /usr/local/share/template-files/config/README-volumes.txt << 'VOLEOF'
 BlueOnyx Container Volumes
 ==========================
 
 Required volumes for persistent data:
 
-/data/db/mariadb  - MariaDB/MySQL databases
-/data/db/valkey   - Valkey (Redis) data
-/data/home        - User home directories
+/data/db/mariadb  - MariaDB databases
+/data/db/valkey   - Valkey data
+/data/home        - User home directories and Dovecot mail
 /data/www         - Web hosting files
-/data/mail        - Mail data (Dovecot)
-/data/dns         - BIND DNS zone files
-/config/blueonyx  - BlueOnyx configuration
-/config/mariadb   - MariaDB configuration
-/config/apache    - Apache configuration
-/config/nginx     - Nginx configuration
-/config/postfix   - Postfix configuration
-/config/dovecot   - Dovecot configuration
-/config/bind      - BIND configuration
-/config/proftpd   - ProFTPD configuration
+/data/dns         - BIND DNS zones
 /config/ssl       - SSL/TLS certificates (self-signed and Let's Encrypt)
   ├── certs/      - Certificate files
   ├── private/    - Private keys
   └── letsencrypt/ - Let's Encrypt certificates
-/logs             - All service logs
-  └── letsencrypt/ - Certbot logs
+/logs/letsencrypt - Certbot logs
 
 Example docker run:
   -v blueonyx-data:/data
@@ -348,10 +391,10 @@ echo ""
 echo "IMPORTANT: This container requires:"
 echo "  - Privileged mode: --privileged"
 echo "  - Cgroup access: -v /sys/fs/cgroup:/sys/fs/cgroup:rw"
-echo "  - Port mapping: -p 444:444 -p 81:81"
+echo "  - Port mapping: -p 81:81"
 echo ""
 echo "On first start, admin user will be created."
-echo "Access the web interface at https://IP:444/"
+echo "Access the web interface at https://IP:81/"
 echo ""
 
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

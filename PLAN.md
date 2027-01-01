@@ -1,48 +1,28 @@
-# blueonyx Migration Plan
+# BlueOnyx Container Update
 
-## Status: In Progress
+## Status: Complete
 
-## Architecture decision
-BlueOnyx is a full RHEL-based server control panel that requires systemd.
-- Base: `almalinux/10-init` (systemd-enabled AlmaLinux 10)
-- Single-stage build (no FROM scratch stripping)
-- CMD: `/sbin/init` (systemd as PID 1)
-- No tini entrypoint; no init.d framework
-- amd64 only
+## Architecture
 
-## Steps
+- AlmaLinux 10 base: `casjaysdev/almalinux:10`
+- Multi-stage image keeps systemd runtime files and uses `/sbin/init` as PID 1
+- Supports `linux/amd64`
+- BlueOnyx admin panel uses HTTPS on port 81
+- `/data` persists MariaDB, Valkey, user homes, web content, and DNS zones
+- `/config` persists TLS and Let's Encrypt state; `/logs` persists Certbot logs
 
-- [x] Read existing Dockerfile and all setup scripts
-- [x] Identify and fix `02-packages.sh` (remove `reboot`, `sudo dnf` lines)
-- [x] Identify and fix `03-files.sh` (remove irrelevant incus download)
-- [x] Update BUILD_DATE
-- [x] Create CLAUDE.md
-- [ ] Build image (`docker buildx build --platform linux/amd64`)
-- [ ] Smoke test (container starts, systemd runs, web UI reachable on port 444)
-- [ ] Commit and push
+## Completed work
 
-## Build command
-```bash
-cd /root/Projects/github/casjaysdevdocker/blueonyx
-docker buildx --builder blueonyx build \
-  --platform linux/amd64 \
-  --tag casjaysdevdocker/blueonyx:latest \
-  --push .
-```
+- [x] Updated the image definition and project setup scripts
+- [x] Added persistent storage setup and ordered it before BIND chroot setup
+- [x] Added startup recovery after the BlueOnyx first-run CCE constructor
+- [x] Added environment configuration and a BlueOnyx health check
+- [x] Updated README ports, environment variables, storage paths, and service names
+- [x] Built the `linux/amd64` image successfully
+- [x] Verified first boot, restart recovery, persistent data, required services, database access, Valkey, DNS, HTTP, and the admin HTTPS endpoint
+- [x] Committed the completed project update
 
-## Smoke test
-```bash
-docker run -d --privileged \
-  -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
-  -p 10444:444 -p 10081:81 \
-  --name test-blueonyx \
-  casjaysdevdocker/blueonyx:latest
-# Wait 30s, check systemd is running
-docker exec test-blueonyx systemctl status 2>/dev/null | head -5
-docker rm -f test-blueonyx
-```
+## Runtime requirements
 
-## Known limitations
-- Build takes 20-40 minutes (900-1200 RPMs from BlueOnyx + AlmaLinux repos)
-- `initServices.sh` may warn during build (no systemd at build time) — expected
-- Runtime requires `--privileged` and cgroup v2 mount
+Run with `--privileged` and mount `/sys/fs/cgroup` read-write. First boot can take
+several minutes while BlueOnyx runs its initial CCE construction.

@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+set -eo pipefail
+
+required_units=(
+  blueonyx-storage-setup.service
+  cced.init.service
+  blueonyx-startup.service
+  admserv-php-fpm.service
+  admserv.service
+  httpd.service
+  mariadb.service
+  postfix.service
+)
+for unit in valkey.service dovecot.service proftpd.service named-chroot.service; do
+  if systemctl is-enabled --quiet "$unit"; then
+    required_units+=("$unit")
+  fi
+done
+for unit in "${required_units[@]}"; do
+  if ! systemctl is-active --quiet "$unit"; then
+    echo "BlueOnyx health check failed: $unit is not active" >&2
+    exit 1
+  fi
+done
+
+response="$(curl --insecure --silent --show-error --max-time 10 \
+  --output - --write-out $'\n%{http_code}' https://127.0.0.1:81/)"
+http_status="${response##*$'\n'}"
+body="${response%$'\n'*}"
+case "$http_status" in
+  200|302) exit 0 ;;
+  503)
+    if [[ "$body" == *"BlueOnyx Setup Wizard: One moment please."* ]]; then
+      exit 0
+    fi
+    ;;
+esac
+
+echo "BlueOnyx health check failed: admin panel returned HTTP $http_status" >&2
+exit 1

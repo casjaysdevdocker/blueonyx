@@ -16,8 +16,8 @@ BlueOnyx 5212R - Full-featured web hosting control panel for AlmaLinux 10
 - **User Management** - Multi-user and reseller support
 - **2FA Authentication** - Two-factor authentication support
 - **CalDAV/CardDAV** - Calendar and contact synchronization
-- **Web GUI** - Full-featured control panel on ports 444 (HTTPS) / 81 (HTTP)
-- **40+ ENV Variables** - Extensive configuration via environment variables
+- **Web GUI** - Full-featured control panel on port 81 (HTTPS)
+- **Runtime configuration** through documented environment variables
 
 ## Requirements
 
@@ -41,7 +41,6 @@ docker run -d \
   -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
   -v blueonyx-data:/data \
   -v blueonyx-config:/config \
-  -p 444:444 \
   -p 81:81 \
   -e BLUEONYX_HOSTNAME=blueonyx \
   -e BLUEONYX_DOMAIN=local \
@@ -68,8 +67,7 @@ services:
       - blueonyx-data:/data
       - blueonyx-config:/config
     ports:
-      - "444:444"   # HTTPS Admin Interface
-      - "81:81"     # HTTP Admin Interface
+      - "81:81"     # HTTPS Admin Interface
       - "80:80"     # HTTP Web Hosting (optional)
       - "443:443"   # HTTPS Web Hosting (optional)
       - "21:21"     # FTP (optional)
@@ -86,13 +84,13 @@ volumes:
 ## First Access
 
 1. Wait 2-3 minutes for BlueOnyx to fully initialize
-2. Access the admin panel: https://YOUR_IP:444/ or http://YOUR_IP:81/
+2. Access the admin panel: https://YOUR_IP:81/
 3. Default credentials:
    - Username: `admin`
-   - Password: Check `/data/ADMIN_PASSWORD.txt` (auto-generated) or set via `BLUEONYX_ADMIN_PASSWORD` ENV var
+   - Password: Check `/data/ADMIN_PASSWORD.txt` (auto-generated) or set via `BLUEONYX_ADMIN_PASS` ENV var
 4. Change the admin password immediately after first login
 
-**Note**: If you set `BLUEONYX_ADMIN_PASSWORD`, use that password. Otherwise, the container generates a random password and saves it to `/data/ADMIN_PASSWORD.txt`.
+**Note**: If you set `BLUEONYX_ADMIN_PASS`, use that password. Otherwise, the container generates a random password and saves it to `/data/ADMIN_PASSWORD.txt`.
 
 ## Environment Variables
 
@@ -103,53 +101,41 @@ BlueOnyx supports extensive configuration through environment variables:
 |----------|---------|-------------|
 | `BLUEONYX_HOSTNAME` | `blueonyx` | Server hostname |
 | `BLUEONYX_DOMAIN` | `local` | Server domain name |
-| `BLUEONYX_IPV4` | auto-detected | IPv4 address |
-| `BLUEONYX_IPV6` | none | IPv6 address |
-| `BLUEONYX_GATEWAY` | auto-detected | Network gateway |
-| `BLUEONYX_NAMESERVER` | `8.8.8.8` | DNS nameserver |
+| `BLUEONYX_IPV4` | auto-detected | IPv4 address shown in startup status |
+| `BLUEONYX_GATEWAY` | Docker gateway | Default Postfix relay host |
 
 ### Admin Configuration
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `BLUEONYX_ADMIN_USER` | `admin` | Admin username |
 | `BLUEONYX_ADMIN_PASS` | auto-generated | Admin password (saved to `/data/ADMIN_PASSWORD.txt`) |
-| `BLUEONYX_ADMIN_EMAIL` | `admin@{domain}` | Admin email address |
+| `BLUEONYX_ADMIN_EMAIL` | `admin@{domain}` | Default Certbot notification email |
 
 ### Mail Configuration  
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `BLUEONYX_POSTFIX_MODE` | `satellite` | Postfix mode (`satellite`, `internet`, `local`) |
+| `BLUEONYX_POSTFIX_MODE` | `satellite` | Postfix relay mode; `satellite` is supported |
 | `BLUEONYX_POSTFIX_RELAY` | docker gateway | SMTP relay host |
 | `BLUEONYX_POSTFIX_RELAY_PORT` | `25` | SMTP relay port |
 | `BLUEONYX_POSTFIX_RELAY_USER` | none | SMTP relay username (optional) |
 | `BLUEONYX_POSTFIX_RELAY_PASS` | none | SMTP relay password (optional) |
 | `BLUEONYX_ENABLE_DOVECOT` | `yes` | Enable Dovecot IMAP/POP3 |
-| `BLUEONYX_ENABLE_SPAM_FILTER` | `yes` | Enable SpamAssassin |
-| `BLUEONYX_ENABLE_ANTIVIRUS` | `yes` | Enable ClamAV |
-| `BLUEONYX_ENABLE_DKIM` | `yes` | Enable DKIM signing |
 
 ### Database Configuration
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `BLUEONYX_DB_TYPE` | `mariadb` | Database type |
 | `BLUEONYX_DB_ROOT_PASS` | auto-generated | MySQL root password (saved to `/data/MYSQL_ROOT_PASSWORD.txt`) |
-| `BLUEONYX_ENABLE_POSTGRES` | `no` | Enable PostgreSQL |
 
 ### Valkey/Redis Configuration
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `BLUEONYX_VALKEY_ENABLED` | `yes` | Enable Valkey (Redis-compatible) |
+| `BLUEONYX_ENABLE_VALKEY` | `yes` | Enable Valkey (Redis-compatible) |
 | `BLUEONYX_VALKEY_PORT` | `6379` | Valkey port |
-| `BLUEONYX_VALKEY_MAXMEMORY` | `256mb` | Maximum memory for Valkey |
+| `BLUEONYX_VALKEY_MAXMEM` | `256mb` | Maximum memory for Valkey |
 
 ### Web Server Configuration
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `BLUEONYX_WEB_PROXY` | `nginx` | Web proxy (`nginx`, `apache`) |
-| `BLUEONYX_HTTP2_ENABLED` | `yes` | Enable HTTP/2 |
-| `BLUEONYX_TLS_VERSION` | `1.3` | Minimum TLS version |
-| `BLUEONYX_ENABLE_SSL` | `yes` | Enable SSL/TLS |
-| `BLUEONYX_SSL_TYPE` | `selfsigned` | SSL certificate type |
 
 ### Certbot/Let's Encrypt
 | Variable | Default | Description |
@@ -179,9 +165,6 @@ BlueOnyx supports extensive configuration through environment variables:
 ### Feature Toggles
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `BLUEONYX_ENABLE_CALDAV` | `yes` | Enable CalDAV |
-| `BLUEONYX_ENABLE_DOCKER` | `yes` | Enable Docker GUI |
-| `BLUEONYX_ENABLE_WEBALIZER` | `yes` | Enable Webalizer stats |
 | `TZ` | `America/New_York` | Timezone |
 
 ### Example with all Mail Configuration
@@ -191,7 +174,7 @@ docker run -d --name blueonyx --privileged --cgroupns=host \
   -v blueonyx-data:/data \
   -v blueonyx-config:/config \
   -v blueonyx-logs:/logs \
-  -p 444:444 -p 81:81 -p 80:80 -p 443:443 -p 25:25 \
+  -p 81:81 -p 80:80 -p 443:443 -p 25:25 \
   -e BLUEONYX_HOSTNAME=mail \
   -e BLUEONYX_DOMAIN=example.com \
   -e BLUEONYX_ADMIN_EMAIL=admin@example.com \
@@ -201,8 +184,8 @@ docker run -d --name blueonyx --privileged --cgroupns=host \
   -e BLUEONYX_POSTFIX_RELAY_USER=apikey \
   -e BLUEONYX_POSTFIX_RELAY_PASS=SG.xxxxx \
   -e BLUEONYX_VHOSTS=site1.example.com,site2.example.com,api.example.com \
-  -e BLUEONYX_VALKEY_ENABLED=yes \
-  -e BLUEONYX_VALKEY_MAXMEMORY=512mb \
+  -e BLUEONYX_ENABLE_VALKEY=yes \
+  -e BLUEONYX_VALKEY_MAXMEM=512mb \
   -e BLUEONYX_CERTBOT_ENABLED=yes \
   -e BLUEONYX_CERTBOT_EMAIL=ssl@example.com \
   -e BLUEONYX_CERTBOT_DOMAINS=example.com,www.example.com \
@@ -210,48 +193,24 @@ docker run -d --name blueonyx --privileged --cgroupns=host \
 ```
 ## Persistent Data
 
-The container uses volumes for persistent storage following the schema:
+Mount `/data` to keep service data across container replacement. Startup links the
+service data paths to these persistent directories:
 
-### Data Volumes
-- `/data/db/mariadb` - MariaDB/MySQL database files
-- `/data/db/valkey` - Valkey (Redis) data files
-- `/data/home` - User home directories  
+- `/data/db/mariadb` - MariaDB databases
+- `/data/db/valkey` - Valkey data
+- `/data/home` - User home directories and Dovecot mail
 - `/data/www` - Web hosting files
-- `/data/mail` - Mail storage (Dovecot)
-- `/data/dns` - DNS zone files (BIND)
+- `/data/dns` - BIND DNS zones
 
-### Configuration Volumes
-- `/config/blueonyx` - BlueOnyx main configuration
-- `/config/mariadb` - MariaDB/MySQL configuration
-- `/config/apache` - Apache web server configuration
-- `/config/nginx` - Nginx proxy configuration
-- `/config/postfix` - Postfix mail server configuration
-- `/config/dovecot` - Dovecot IMAP/POP3 configuration
-- `/config/bind` - BIND DNS server configuration
-- `/config/proftpd` - ProFTPD FTP server configuration
-- `/config/ssl` - SSL/TLS certificates
-  - `/config/ssl/certs/` - Certificate files
-  - `/config/ssl/private/` - Private keys
-  - `/config/ssl/letsencrypt/` - Let's Encrypt certificates
+Mount `/config` to persist generated TLS certificates and Let's Encrypt state under
+`/config/ssl`. Service configuration files remain in their package-managed locations.
+Mount `/logs` to persist Certbot logs under `/logs/letsencrypt`.
 
-### Log Volumes
-- `/logs` - All service logs
-  - `/logs/letsencrypt/` - Certbot logs
-
-### Example Volume Mounts
-```bash
-docker run -d \
-  -v blueonyx-data:/data \
-  -v blueonyx-config:/config \
-  -v blueonyx-logs:/logs \
-  casjaysdevdocker/blueonyx
-```
 ## Exposed Ports
 
 | Port | Service | Protocol |
 |------|---------|----------|
-| 444 | Admin HTTPS | TCP |
-| 81 | Admin HTTP | TCP |
+| 81 | Admin HTTPS | TCP |
 | 80 | Web HTTP | TCP |
 | 443 | Web HTTPS | TCP |
 | 21 | FTP | TCP |
@@ -314,7 +273,7 @@ SELinux is automatically disabled in the container (required by BlueOnyx).
 
 ### Check All Service Status
 ```shell
-docker exec blueonyx systemctl status cced.init admserv httpd mariadb postfix named dovecot valkey
+docker exec blueonyx systemctl status cced.init admserv httpd mariadb postfix named-chroot dovecot valkey
 ```
 
 ### Check Individual Services
@@ -363,7 +322,7 @@ docker exec blueonyx ls -la /etc/httpd/conf.d/vhost_*.conf
 
 **Services not starting**: Wait 2-3 minutes after container start. BlueOnyx initializes multiple services sequentially.
 
-**Port conflicts**: Ensure ports 444, 81, 80, 443 are not in use by other containers/services.
+**Port conflicts**: Ensure ports 81, 80, 443 are not in use by other containers/services.
 
 **Permission errors**: Container must run with `--privileged` flag and cgroupfs access.
 

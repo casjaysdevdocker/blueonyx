@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202602021746-git
+##@Version           :  202612301505-git
 # @@Author           :  CasjaysDev
 # @@Contact          :  CasjaysDev <docker-admin@casjaysdev.pro>
 # @@License          :  MIT
@@ -9,7 +9,29 @@
 # @@Description      :  BlueOnyx environment variable configuration handler
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 # Apply all environment variable configurations to BlueOnyx at runtime
-set -e
+set -eo pipefail
+# shellcheck source=rootfs/usr/local/etc/blueonyx/container-environment.sh
+. /usr/local/etc/blueonyx/container-environment.sh
+# shellcheck disable=SC2329
+__is_true() {
+  local value="${1:-}"
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  case "${value,,}" in
+  1|y|t|yes|true|on|ok|okay|enable|enabled|yep|yup|yeah|ja|aye|si|oui|da|hai|affirmative|accept|allow|grant|agree|approve|confirm|permit|include|active|sure|totally|always) return 0 ;;
+  *) return 1 ;;
+  esac
+}
+# shellcheck disable=SC2329
+__is_false() {
+  local value="${1:-}"
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  case "${value,,}" in
+  0|n|f|no|false|off|disable|disabled|nope|nah|nay|nee|nix|nein|non|niet|iie|lie|negative|reject|block|revoke|deny|disagree|decline|cancel|forbid|exclude|inactive|noway|never|none) return 0 ;;
+  *) return 1 ;;
+  esac
+}
 
 # Wait for CCEd to be ready (check for cced.init service, not cceclient)
 wait_for_cced() {
@@ -42,9 +64,7 @@ echo "Configuring BlueOnyx from environment variables..."
 BLUEONYX_HOSTNAME="${BLUEONYX_HOSTNAME:-blueonyx}"
 BLUEONYX_DOMAIN="${BLUEONYX_DOMAIN:-local}"
 BLUEONYX_IPV4="${BLUEONYX_IPV4:-$(hostname -I 2>/dev/null | awk '{print $1}')}"
-BLUEONYX_IPV6="${BLUEONYX_IPV6:-}"
 BLUEONYX_GATEWAY="${BLUEONYX_GATEWAY:-$(get_docker_gateway)}"
-BLUEONYX_NAMESERVER="${BLUEONYX_NAMESERVER:-8.8.8.8}"
 
 # Admin Configuration
 BLUEONYX_ADMIN_USER="${BLUEONYX_ADMIN_USER:-admin}"
@@ -60,15 +80,10 @@ BLUEONYX_POSTFIX_RELAY_USER="${BLUEONYX_POSTFIX_RELAY_USER:-}"
 BLUEONYX_POSTFIX_RELAY_PASS="${BLUEONYX_POSTFIX_RELAY_PASS:-}"
 BLUEONYX_MAIL_RELAY="${BLUEONYX_MAIL_RELAY:-${BLUEONYX_POSTFIX_RELAY}}"
 BLUEONYX_MAIL_RELAY_PORT="${BLUEONYX_MAIL_RELAY_PORT:-${BLUEONYX_POSTFIX_RELAY_PORT}}"
-BLUEONYX_ENABLE_SPAM_FILTER="${BLUEONYX_ENABLE_SPAM_FILTER:-yes}"
-BLUEONYX_ENABLE_ANTIVIRUS="${BLUEONYX_ENABLE_ANTIVIRUS:-yes}"
-BLUEONYX_ENABLE_DKIM="${BLUEONYX_ENABLE_DKIM:-yes}"
 BLUEONYX_ENABLE_DOVECOT="${BLUEONYX_ENABLE_DOVECOT:-yes}"
 
 # Database Configuration
-BLUEONYX_DB_TYPE="${BLUEONYX_DB_TYPE:-mariadb}"
 BLUEONYX_DB_ROOT_PASS="${BLUEONYX_DB_ROOT_PASS:-}"
-BLUEONYX_ENABLE_POSTGRES="${BLUEONYX_ENABLE_POSTGRES:-no}"
 
 # Valkey/Redis Configuration
 BLUEONYX_ENABLE_VALKEY="${BLUEONYX_ENABLE_VALKEY:-yes}"
@@ -76,11 +91,6 @@ BLUEONYX_VALKEY_PORT="${BLUEONYX_VALKEY_PORT:-6379}"
 BLUEONYX_VALKEY_MAXMEM="${BLUEONYX_VALKEY_MAXMEM:-256mb}"
 
 # Web Server Configuration
-BLUEONYX_WEB_PROXY="${BLUEONYX_WEB_PROXY:-nginx}"
-BLUEONYX_HTTP2_ENABLED="${BLUEONYX_HTTP2_ENABLED:-yes}"
-BLUEONYX_TLS_VERSION="${BLUEONYX_TLS_VERSION:-1.3}"
-BLUEONYX_ENABLE_SSL="${BLUEONYX_ENABLE_SSL:-yes}"
-BLUEONYX_SSL_TYPE="${BLUEONYX_SSL_TYPE:-selfsigned}"
 
 # Certbot/Let's Encrypt Configuration
 BLUEONYX_CERTBOT_ENABLED="${BLUEONYX_CERTBOT_ENABLED:-no}"
@@ -100,9 +110,6 @@ BLUEONYX_FTP_PASSIVE_PORTS="${BLUEONYX_FTP_PASSIVE_PORTS:-30000-30100}"
 BLUEONYX_VHOSTS="${BLUEONYX_VHOSTS:-}"
 
 # Feature Toggles
-BLUEONYX_ENABLE_CALDAV="${BLUEONYX_ENABLE_CALDAV:-yes}"
-BLUEONYX_ENABLE_DOCKER="${BLUEONYX_ENABLE_DOCKER:-yes}"
-BLUEONYX_ENABLE_WEBALIZER="${BLUEONYX_ENABLE_WEBALIZER:-yes}"
 
 # Wait for CCEd
 if wait_for_cced; then
@@ -111,29 +118,70 @@ if wait_for_cced; then
   # Note: CCEd client commands may not work in initial boot, so we configure files directly
   # This ensures configuration happens even if cceclient is unavailable
   
-  # Generate passwords if not provided
+  # Reuse persisted credentials across container starts and accept the earlier labeled format.
+  if [ -z "$BLUEONYX_ADMIN_PASS" ] && [ -s /data/ADMIN_PASSWORD.txt ]; then
+    BLUEONYX_ADMIN_PASS="$(cat /data/ADMIN_PASSWORD.txt)"
+    BLUEONYX_ADMIN_PASS="${BLUEONYX_ADMIN_PASS#Generated admin password: }"
+  fi
   if [ -z "$BLUEONYX_ADMIN_PASS" ]; then
     BLUEONYX_ADMIN_PASS="$(openssl rand -base64 16)"
-    echo "Generated admin password: $BLUEONYX_ADMIN_PASS" > /data/ADMIN_PASSWORD.txt
-    chmod 600 /data/ADMIN_PASSWORD.txt
-    echo "Admin password saved to: /data/ADMIN_PASSWORD.txt"
   fi
-  
+  (umask 077; printf '%s\n' "$BLUEONYX_ADMIN_PASS" > /data/ADMIN_PASSWORD.txt)
+  chmod 600 /data/ADMIN_PASSWORD.txt
+
+  db_password_file=/data/MYSQL_ROOT_PASSWORD.txt
+  saved_db_password=""
+  if [ -s "$db_password_file" ]; then
+    saved_db_password="$(cat "$db_password_file")"
+    if [[ "$saved_db_password" == "Generated MySQL root password: "* ]]; then
+      saved_db_password="${saved_db_password#Generated MySQL root password: }"
+      (umask 077; printf '%s\n' "$saved_db_password" > "$db_password_file")
+      chmod 600 "$db_password_file"
+    fi
+  fi
+  db_password_supplied=no
+  if [ -n "$BLUEONYX_DB_ROOT_PASS" ]; then
+    db_password_supplied=yes
+  fi
+  db_password_update=no
   if [ -z "$BLUEONYX_DB_ROOT_PASS" ]; then
-    BLUEONYX_DB_ROOT_PASS="$(openssl rand -base64 16)"
-    echo "Generated MySQL root password: $BLUEONYX_DB_ROOT_PASS" > /data/MYSQL_ROOT_PASSWORD.txt
-    chmod 600 /data/MYSQL_ROOT_PASSWORD.txt
-    echo "MySQL root password saved to: /data/MYSQL_ROOT_PASSWORD.txt"
+    if [ -n "$saved_db_password" ]; then
+      BLUEONYX_DB_ROOT_PASS="$saved_db_password"
+    else
+      BLUEONYX_DB_ROOT_PASS="$(openssl rand -base64 16)"
+      db_password_update=yes
+    fi
+  else
+    db_password_update=yes
   fi
-  
-  # Configure MySQL root password if MySQL is running
-  if systemctl is-active mysqld >/dev/null 2>&1 || systemctl is-active mariadb >/dev/null 2>&1; then
-    mysql -e "ALTER USER 'root'@'localhost' IDENTIFIED BY '${BLUEONYX_DB_ROOT_PASS}';" 2>/dev/null || true
+
+  # Update the database credential only when the caller supplied a new one or none was saved.
+  if { systemctl is-active --quiet mysqld || systemctl is-active --quiet mariadb; } \
+    && [ "$db_password_update" = yes ]; then
+    db_password_sql="${BLUEONYX_DB_ROOT_PASS//\'/\'\'}"
+    if [ -n "$saved_db_password" ]; then
+      if ! printf "ALTER USER 'root'@'localhost' IDENTIFIED BY '%s';\n" "$db_password_sql" \
+        | MYSQL_PWD="$saved_db_password" mysql --user=root 2>/dev/null; then
+        echo "ERROR: Could not update the MariaDB root password" >&2
+        exit 1
+      fi
+    elif ! printf "ALTER USER 'root'@'localhost' IDENTIFIED BY '%s';\n" "$db_password_sql" \
+      | mysql --user=root 2>/dev/null; then
+      if [ "$db_password_supplied" = yes ]; then
+        echo "ERROR: Could not update the MariaDB root password" >&2
+        exit 1
+      fi
+      echo "WARNING: MariaDB root password was not changed; no credential file was written" >&2
+      BLUEONYX_DB_ROOT_PASS=""
+    else
+      (umask 077; printf '%s\n' "$BLUEONYX_DB_ROOT_PASS" > "$db_password_file")
+      chmod 600 "$db_password_file"
+    fi
   fi
-  
-  # Configure admin user
+
+  # Configure admin user when CCE has created the account.
   if id "$BLUEONYX_ADMIN_USER" >/dev/null 2>&1; then
-    echo "$BLUEONYX_ADMIN_USER:$BLUEONYX_ADMIN_PASS" | chpasswd 2>/dev/null || true
+    printf '%s:%s\n' "$BLUEONYX_ADMIN_USER" "$BLUEONYX_ADMIN_PASS" | chpasswd
   fi
   
   # Configure Postfix (satellite mode by default)
@@ -157,11 +205,14 @@ if wait_for_cced; then
       fi
     fi
     
-    systemctl reload postfix 2>/dev/null || true
+    postconf -e "default_destination_recipient_limit = 25"
+    if systemctl is-active --quiet postfix; then
+      systemctl restart postfix
+    fi
   fi
   
   # Configure Dovecot SSL certificates
-  if [ "$BLUEONYX_ENABLE_DOVECOT" = "yes" ] && [ ! -f /config/ssl/certs/dovecot.pem ]; then
+  if __is_true "$BLUEONYX_ENABLE_DOVECOT" && [ ! -f /config/ssl/certs/dovecot.pem ]; then
     echo "Generating self-signed SSL certificates for Dovecot..."
     mkdir -p /config/ssl/certs /config/ssl/private
     
@@ -182,10 +233,13 @@ if wait_for_cced; then
     
     systemctl enable dovecot 2>/dev/null || true
     systemctl restart dovecot 2>/dev/null || true
+  elif ! __is_true "$BLUEONYX_ENABLE_DOVECOT"; then
+    systemctl disable dovecot 2>/dev/null || true
+    systemctl stop dovecot 2>/dev/null || true
   fi
-  
+
   # Configure Valkey/Redis
-  if [ "$BLUEONYX_ENABLE_VALKEY" = "yes" ]; then
+  if __is_true "$BLUEONYX_ENABLE_VALKEY"; then
     if [ -f /etc/valkey/valkey.conf ]; then
       echo "Configuring Valkey..."
       sed -i "s/^port .*/port ${BLUEONYX_VALKEY_PORT}/" /etc/valkey/valkey.conf
@@ -200,27 +254,27 @@ if wait_for_cced; then
   fi
   
   # Configure Certbot for Let's Encrypt
-  if [ "$BLUEONYX_CERTBOT_ENABLED" = "yes" ] && [ -n "$BLUEONYX_CERTBOT_DOMAINS" ]; then
+  if __is_true "$BLUEONYX_CERTBOT_ENABLED" && [ -n "$BLUEONYX_CERTBOT_DOMAINS" ]; then
     echo "Setting up Certbot for Let's Encrypt..."
     
     # Split comma-separated domains
     IFS=',' read -ra DOMAINS <<< "$BLUEONYX_CERTBOT_DOMAINS"
-    DOMAIN_ARGS=""
+    DOMAIN_ARGS=()
     for domain in "${DOMAINS[@]}"; do
       domain=$(echo "$domain" | xargs) # trim whitespace
-      DOMAIN_ARGS="$DOMAIN_ARGS -d $domain"
+      [ -z "$domain" ] || DOMAIN_ARGS+=(-d "$domain")
     done
-    
+
     # Request certificates (webroot mode) - store in /config/ssl
     certbot certonly --webroot -w "$BLUEONYX_CERTBOT_WEBROOT" \
-      $DOMAIN_ARGS \
+      "${DOMAIN_ARGS[@]}" \
       --email "$BLUEONYX_CERTBOT_EMAIL" \
       --agree-tos --non-interactive \
       --keep-until-expiring \
       --config-dir /config/ssl/letsencrypt \
       --work-dir /var/lib/letsencrypt \
       --logs-dir /logs/letsencrypt 2>/dev/null || {
-      echo "WARNING: Certbot certificate request failed, continuing with self-signed"
+      echo "WARNING: Certbot certificate request failed, continuing with self-signed" >&2
     }
     
     # Set up auto-renewal cron
@@ -280,13 +334,11 @@ VHOSTCONF
   fi
   
   # Enable/disable remaining services
-  [ "$BLUEONYX_ENABLE_DNS" = "yes" ] && systemctl enable named 2>/dev/null || systemctl disable named 2>/dev/null
-  [ "$BLUEONYX_ENABLE_FTP" = "yes" ] && systemctl enable proftpd 2>/dev/null || systemctl disable proftpd 2>/dev/null
-  [ "$BLUEONYX_ENABLE_SPAM_FILTER" = "yes" ] && systemctl enable spamassassin 2>/dev/null || true
-  [ "$BLUEONYX_ENABLE_ANTIVIRUS" = "yes" ] && systemctl enable clamd@scan 2>/dev/null || true
+  if __is_true "$BLUEONYX_ENABLE_DNS"; then systemctl enable named-chroot 2>/dev/null || true; else systemctl disable named-chroot 2>/dev/null || true; systemctl stop named-chroot 2>/dev/null || true; fi
+  if __is_true "$BLUEONYX_ENABLE_FTP"; then systemctl enable proftpd 2>/dev/null || true; else systemctl disable proftpd 2>/dev/null || true; systemctl stop proftpd 2>/dev/null || true; fi
   
   # Configure FTP passive ports
-  if [ -f /etc/proftpd.conf ] && [ "$BLUEONYX_ENABLE_FTP" = "yes" ]; then
+  if [ -f /etc/proftpd.conf ] && __is_true "$BLUEONYX_ENABLE_FTP"; then
     if ! grep -q "PassivePorts" /etc/proftpd.conf; then
       echo "PassivePorts $BLUEONYX_FTP_PASSIVE_PORTS" >> /etc/proftpd.conf
       systemctl reload proftpd 2>/dev/null || true
@@ -294,10 +346,19 @@ VHOSTCONF
   fi
   
   # Configure DNS forwarders
-  if [ -f /etc/named.conf ] && [ "$BLUEONYX_ENABLE_DNS" = "yes" ]; then
+  if [ -f /etc/named.conf ] && __is_true "$BLUEONYX_ENABLE_DNS"; then
     if ! grep -q "forwarders" /etc/named.conf; then
-      sed -i "/options {/a \        forwarders { $(echo $BLUEONYX_DNS_FORWARDERS | sed 's/ /; /g'); };" /etc/named.conf
-      systemctl reload named 2>/dev/null || true
+      IFS=' ' read -r -a dns_forwarders <<< "$BLUEONYX_DNS_FORWARDERS"
+      forwarder_list=""
+      for dns_server in "${dns_forwarders[@]}"; do
+        if [[ ! "$dns_server" =~ ^[A-Za-z0-9.:-]+$ ]]; then
+          echo "ERROR: Invalid DNS forwarder value" >&2
+          exit 1
+        fi
+        forwarder_list+=" ${dns_server};"
+      done
+      sed -i "/options {/a\        forwarders {${forwarder_list} };" /etc/named.conf
+      systemctl reload named-chroot 2>/dev/null || true
     fi
   fi
   
@@ -315,11 +376,11 @@ VHOSTCONF
   echo "Services:"
   echo "  Postfix Mode: $BLUEONYX_POSTFIX_MODE"
   echo "  Postfix Relay: $BLUEONYX_POSTFIX_RELAY:$BLUEONYX_POSTFIX_RELAY_PORT"
-  echo "  DNS: $([ "$BLUEONYX_ENABLE_DNS" = "yes" ] && echo "Enabled" || echo "Disabled")"
-  echo "  FTP: $([ "$BLUEONYX_ENABLE_FTP" = "yes" ] && echo "Enabled" || echo "Disabled")"
-  echo "  Valkey: $([ "$BLUEONYX_ENABLE_VALKEY" = "yes" ] && echo "Enabled (port $BLUEONYX_VALKEY_PORT)" || echo "Disabled")"
-  echo "  Dovecot: $([ "$BLUEONYX_ENABLE_DOVECOT" = "yes" ] && echo "Enabled" || echo "Disabled")"
-  echo "  Certbot: $([ "$BLUEONYX_CERTBOT_ENABLED" = "yes" ] && echo "Enabled" || echo "Disabled")"
+  echo "  DNS: $(__is_true "$BLUEONYX_ENABLE_DNS" && echo "Enabled" || echo "Disabled")"
+  echo "  FTP: $(__is_true "$BLUEONYX_ENABLE_FTP" && echo "Enabled" || echo "Disabled")"
+  echo "  Valkey: $(__is_true "$BLUEONYX_ENABLE_VALKEY" && echo "Enabled (port $BLUEONYX_VALKEY_PORT)" || echo "Disabled")"
+  echo "  Dovecot: $(__is_true "$BLUEONYX_ENABLE_DOVECOT" && echo "Enabled" || echo "Disabled")"
+  echo "  Certbot: $(__is_true "$BLUEONYX_CERTBOT_ENABLED" && echo "Enabled" || echo "Disabled")"
   echo ""
   if [ -n "$BLUEONYX_VHOSTS" ]; then
     echo "Virtual Hosts: $BLUEONYX_VHOSTS"
@@ -328,7 +389,7 @@ VHOSTCONF
   echo "============================================"
   echo ""
 else
-  echo "WARNING: CCEd not ready, skipping configuration"
+  echo "WARNING: CCEd not ready, skipping configuration" >&2
 fi
 
 exit 0
